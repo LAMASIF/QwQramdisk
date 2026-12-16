@@ -1,50 +1,89 @@
 # QwQramdisk
 
-QwQramdisk supports iOS 7, iOS 8, and **experimental iOS 9** arm64 SSH
-ramdisks. iOS 7/8 support includes the iPhone 5s, iPhone 6, iPhone 6 Plus,
-iPad Air, and iPad Air 2 families. The iOS 9 profiles cover exact firmware
-builds from 9.0 through 9.3.5. Those profiles passed offline firmware and
-image checks; most have not been tested for DFU boot, SSH, or `/mnt2` mounting
-on a device.
+QwQramdisk builds and boots arm64 SSH ramdisks for iOS 7, iOS 8, and
+experimental iOS 9 on checkm8 devices, without restoring or wiping the phone.
+It accepts an installed iOS version, detects the connected DFU device when
+present, downloads only the required IPSW members, discovers patch locations
+from ARM64 patterns and cross-references, and produces IMG4 components and a
+ramdisk. It does not download the full IPSW or RootFS.
 
-The tool accepts an iOS version and either detects a connected DFU device or
-uses a specified board. It downloads only the required IPSW members, discovers
-patch locations from ARM64 patterns and cross-references, and produces IMG4
-components.
-It does not download the full IPSW or RootFS.
+This is a fork of [j1ans/QwQramdisk](https://github.com/j1ans/QwQramdisk). The
+only added functionality is full Linux x86_64 support — host setup, device
+detection, DFU boot, USB/SSH forwarding, `/mnt2` mounting, and all device
+commands. Existing macOS behavior is unchanged.
 
-**Experimental Linux support:** x86_64 Linux can create ramdisks without a
-connected device using `create --offline`. Offline builds have been tested on
-Ubuntu 22.04; Linux device detection, DFU boot, SSH, and `/mnt2` mounting are
-not yet supported.
+**Tested on Linux with an iPhone 6 Plus (`iPhone7,1` / `n56ap`) running
+iOS 8.1.2 (build `12B440`).**
 
-Device-tested on the iPhone 5s (iOS 7–8), iPhone 6 (iOS 8),
-iPad mini 2 (iOS 7), and iPhone 6s Plus (iOS 9.0.1 and 9.3.1).
-The iOS 9.0.1 iPhone 6s Plus profile passed SSH and `/mnt2` read/write
-testing; its current bundled-image boot regression is pending. Other iOS 9
-profiles remain experimental and are selected only by exact product, board,
-and firmware build.
+## Supported devices and versions
+
+- iOS 7/8 support includes the iPhone 5s, iPhone 6, iPhone 6 Plus, iPad Air,
+  and iPad Air 2 families.
+- iOS 9 profiles cover exact firmware builds from 9.0 through 9.3.5. They
+  passed offline firmware and image checks; most have not been device-tested
+  for DFU boot, SSH, or `/mnt2` mounting.
+- Device-tested upstream on the iPhone 5s (iOS 7–8), iPhone 6 (iOS 8), and
+  iPad mini 2 (iOS 7), plus the iPhone 6s Plus on iOS 9.0.1 and 9.3.1. The
+  iOS 9.0.1 iPhone 6s Plus passed SSH and `/mnt2` read/write testing; its
+  bundled-image boot regression is pending. Other iOS 9 profiles remain
+  experimental and are selected only by exact product, board, and build.
 
 ## Requirements
 
-- Intel or Apple Silicon macOS with Python 3, or x86_64 Linux with Python 3
-  for experimental offline ramdisk creation
-- a C compiler is optional (it accelerates LZSS compression)
+- macOS on Intel or Apple Silicon with Python 3, or **x86_64 Linux** with
+  Python 3
 - an identified device in DFU mode for `boot` or device-detected builds
 - USB access for device commands; a serial cable is optional
+- a C compiler is optional (it accelerates LZSS compression)
 
-The repository includes native x86_64 and arm64 macOS host tools, x86_64 Linux
-build tools, and ramdisk resources. The correct binary set is selected by host
-OS and CPU architecture, so Rosetta or a separate Legacy-iOS-Kit checkout is
-not required. Other host operating systems and CPU architectures fail closed.
-Experimental Linux support covers `doctor`, `versions`, board/profile-based
-`fetch`, `create --offline`, and the standalone patch commands. Device
-detection, DFU boot, SSH, and device operations still require macOS.
+The repository bundles the host tools, so Rosetta and a separate
+Legacy-iOS-Kit checkout are not required. The correct binary set is selected
+by host OS and CPU architecture. Other operating systems and architectures,
+including Linux arm64, are not supported.
 
-## Quick start (macOS)
+### Linux host dependencies
+
+QwQramdisk bundles the Linux device tools (`irecovery`, `iproxy`, `gaster`,
+`sshpass`) plus the image tools (`pzb`, `img4`, `hfsplus`). The host still
+needs Python 3, the standard runtime libraries, OpenSSH, `ps`, and the
+`usbmuxd` daemon:
+
+```text
+libcurl4 libssl3 zlib1g libstdc++6 libgcc-s1 libusb-1.0-0 libreadline8
+usbmuxd openssh-client procps
+```
+
+Check the host at any time with:
 
 ```sh
-git clone https://github.com/j1ans/QwQramdisk.git
+./qwqramdisk setup
+./qwqramdisk doctor
+```
+
+To install missing pieces and configure USB access automatically:
+
+```sh
+./qwqramdisk setup --install
+```
+
+`setup --install` needs root or sudo and uses `apt-get` on Debian/Ubuntu. It
+installs missing runtime packages, writes the Apple USB access rule
+`/etc/udev/rules.d/39-qwqramdisk.rules`, and adds the systemd drop-in
+`/etc/systemd/system/usbmuxd.service.d/no-preflight.conf`.
+
+That drop-in is required for SSH ramdisks. A ramdisk does not run
+`lockdownd`, so stock `usbmuxd` hides the booted ramdisk from `iproxy` after
+its lockdownd preflight fails (often logged as `lockdown error -8`). Running
+`usbmuxd` with `--no-preflight` makes the ramdisk visible. Without systemd,
+start `usbmuxd --no-preflight` manually while using the ramdisk. If SSH never
+becomes ready after `boot`, run `./qwqramdisk setup` to check this setting.
+
+## Quick start
+
+### macOS
+
+```sh
+git clone https://github.com/LAMASIF/QwQramdisk.git
 cd QwQramdisk
 chmod +x qwqramdisk
 
@@ -56,57 +95,72 @@ chmod +x qwqramdisk
 ./qwqramdisk ssh
 ```
 
+### Linux (x86_64)
+
+```sh
+git clone https://github.com/LAMASIF/QwQramdisk.git
+cd QwQramdisk
+chmod +x qwqramdisk vendor/bin/linux/x86_64/*
+
+./qwqramdisk setup
+./qwqramdisk setup --install    # once, if setup reports missing pieces
+./qwqramdisk doctor
+./qwqramdisk versions
+```
+
+Then use the same workflow as macOS with the installed iOS version:
+
+```sh
+./qwqramdisk create 8.1.2
+./qwqramdisk boot 8.1.2
+./qwqramdisk mount
+./qwqramdisk ssh
+```
+
 The SSH endpoint is `root@localhost:2236`, password `alpine`.
+
+Linux `usbmuxd` must be started with `--no-preflight` (handled by
+`setup --install`). `boot` checks for this and prints a hint if it is missing.
+
+## Matching the installed iOS version
+
+Use the iOS version and build that are actually installed on the device. The
+ramdisk and the data volume must match for `/mnt2` to be writable:
+
+```sh
+# Find the installed version/build in Settings, or read it from the device
+./qwqramdisk versions
+./qwqramdisk fetch 8.1.2 --profile n56-12B440
+
+# Build and boot a matching ramdisk
+./qwqramdisk create 8.1.2
+./qwqramdisk boot 8.1.2
+```
+
+If a build was made for a different iOS version (for example booting an 8.3
+`n56-12F70` ramdisk against an 8.1.2 device), `/mnt2` may mount read-only:
+directory creation can succeed while creating files fails with
+`Operation not permitted`. Rebuild for the installed version to fix writes
+and activation restore.
+
+Versions with multiple builds (such as 9.2.1 and 9.3) require
+`--profile BOARD-BUILD`. `./qwqramdisk versions` lists all selectable
+profiles and their validation status.
 
 ## Build without a connected device
 
-### Experimental Linux support (x86_64)
-
-On x86_64 Linux (tested on Ubuntu 22.04.5), install the runtime libraries and
-check the bundled build tools first:
-
-```sh
-sudo apt-get install python3 libcurl4 libssl3 zlib1g libstdc++6
-chmod +x qwqramdisk vendor/bin/linux/x86_64/*
-./qwqramdisk doctor
-./qwqramdisk create 8.3 --board n53ap --offline
-```
-
-A C compiler (`build-essential` on Ubuntu) is optional and speeds up kernel
-compression. The Linux tools run as a normal user; creating the HFS filesystem
-does not mount it or require root. Use `--offline` and an explicit `--board`
-or `--profile` for Linux builds.
-
-The following offline builds passed firmware, IMG4 payload/ticket, patch,
-kernel monitor, and injected HFS file checks on Ubuntu 22.04.5 x86_64:
-
-| Device | iOS | Profile |
-|---|---|---|
-| iPhone 5s (Global) | 7.1.1 | `n53-11D201` |
-| iPhone 5s (Global) | 8.3 | `n53-12F70` |
-| iPhone 6s Plus | 9.3.1 | `n66m-13E238` |
-
-An iOS 8.3 rebuild with `--offline --no-download` also passed with no
-IPv4/IPv6 network calls recorded by `strace`. These checks cover image
-creation; they do not validate Linux DFU boot, SSH, or on-device mounting.
-Linux arm64 is not currently supported.
-
-### Offline creation commands
-
-Select a built-in board and iOS version to create the ramdisk without DFU:
+Select a board and iOS version to create the ramdisk without DFU:
 
 ```sh
 ./qwqramdisk create 9.3.1 --board n66map --offline
 ./qwqramdisk create 9.2.1 --board n66m --build 13D20 --offline
+./qwqramdisk create 8.3 --board n53ap --offline
 ```
 
-The board may be written as `n66m` or `n66map`. If a version has multiple
-IPSW builds for that board, specify `--build` after checking the installed
-build. `./qwqramdisk versions` lists the available board/build profiles.
-`--offline` means no device is needed; these commands can still download the
-required firmware members. To build with no network access, prepare a complete
-`cache/<board>-<build>` first (for example with `fetch 9.3.1 --board n66map`),
-then run:
+The board may be written as `n66m` or `n66map`. `--offline` means no device is
+needed, but the command can still download required firmware members. To build
+with no network access, prepare a complete `cache/<board>-<build>` first
+(for example with `fetch 9.3.1 --board n66map`), then run:
 
 ```sh
 ./qwqramdisk create 9.3.1 --board n66map --offline --no-download
@@ -117,117 +171,145 @@ before building. Use `--cache` and `--output` to select other directories. The
 resulting IMG4 files and `manifest.json` are written to
 `output/<board>-<build>` by default.
 
-For iOS 7.1.1, use the same commands with `7.1.1`:
+The following offline builds passed firmware, IMG4 payload/ticket, patch,
+kernel monitor, and injected HFS file checks on Ubuntu 22.04.5 x86_64 (and in
+upstream macOS checks):
+
+| Device | iOS | Profile |
+|---|---|---|
+| iPhone 5s (Global) | 7.1.1 | `n53-11D201` |
+| iPhone 5s (Global) | 8.3 | `n53-12F70` |
+| iPhone 6s Plus | 9.3.1 | `n66m-13E238` |
+
+An iOS 8.3 rebuild with `--offline --no-download` also passed with no
+IPv4/IPv6 network calls recorded by `strace`. On Linux, the on-device path
+tested with the iPhone 6 Plus on iOS 8.1.2 uses the same build/boot code as
+macOS together with the bundled Linux tools and host `usbmuxd`.
+
+## Mounting and verifying `/mnt2`
+
+`mount` runs the `/usr/local/bin/mount-mnt2` workflow over SSH and leaves
+`/mnt2` mounted. It does not report success until it has read the existing
+system keybag and passed a create, read, compare, and delete probe under
+`/mnt2/tmp`.
 
 ```sh
-./qwqramdisk create 7.1.1
-./qwqramdisk boot 7.1.1
 ./qwqramdisk mount
 ```
 
-`mount` leaves `/mnt2` mounted. Before reporting success, the device-side
-helper reads the existing system keybag and performs a create, read, compare,
-and delete probe under `/mnt2/tmp`.
+For iOS 8, `mount-mnt2` relocates the matching `keybagd` from the ramdisk
+system volume, verifies the path replacements, and starts the temporary copy
+through a launchd MachServices job. On iOS 9, the bundled arm64 patcher
+recognizes only the known 13A405 and 13E238 source hashes; other builds fail
+closed at `mount` until their matching system binary is analyzed.
 
-For an iOS 9 profile, use `create <installed-version>` and
-`boot <installed-version>`. Versions with more than one IPSW build, such as
-9.2.1 and 9.3, require `--profile BOARD-BUILD` for the verified installed
-build. The same `/usr/local/bin/mount-mnt2` entry point handles `mount`.
-The iOS 9 profiles use checked bootchain patterns and keep the release kernel.
-The bundled keybagd patcher recognizes only the known 13A405 and 13E238
-source hashes; other builds fail closed at `mount` until their matching
-system binary is analyzed. `create` does not compile or sign the patcher.
+The iRam `/bin/ls` binary in the userland is built for iOS 11 and crashes on
+iOS 7/8 with a missing `_clock_gettime` symbol. Use `/usr/bin/find` for
+listings on those ramdisks until that binary is replaced.
 
-## Dump and restore activation records
+## Activation backup and restore
 
-```sh
-./qwqramdisk boot 7.1.1 --dump-activation        # boot, then dump in one run
-./qwqramdisk dump-activation                     # ramdisk already booted
-./qwqramdisk restore-activation activation-7.1.1-11D201.tar
-```
-
-Earlier dumps package the device's activation files as a `Lockdown/` tree.
-For iOS 9.3+, the tar uses Legacy-iOS-Kit's `private/var/` layout: the system
-container's activation record and `data_ark.plist` are placed under
-`root/Library/Lockdown`, and available mobile FairPlay and wireless
-activation files are included. File modes and ownership are preserved.
-The default filename is
-`<timestamp>-activation-<version>-<build>.tar`, under `output/<profile>/`
-for `boot` and in the current directory for `dump-activation`.
-The timestamp includes microseconds, and an existing output file is never
-overwritten.
-
-`restore-activation` backs up the live destination before writing. On iOS
-9.3 and newer it restores `activation_records` to the system container,
-`data_ark.plist` to that container's `Library/internal`, and any included
-mobile or wireless files to their original paths. It also accepts older
-Lockdown-only iOS 9.3 dumps. Earlier versions retain the Lockdown restore
-path. Every restored file is size-checked against the tar before success.
-
-iOS 7 records are read from `/mnt2/root/Library/Lockdown`; iOS 8 and
-9.0–9.2 records are read from `/mnt2/mobile/Library/mad`. The location
-suggested by the installed version is preferred, with the other as fallback.
-For iOS 9.3 and newer, records come from the system container's
-`Library/activation_records` and `data_ark.plist` from `Library/internal`.
-The iOS 9.3+ dump also includes available `IC-Info.sidv`, `IC-Info.sisv`, and
-`com.apple.commcenter.plist` files, matching Legacy-iOS-Kit's activation
-backup. A dump or restore without any `*_record.plist` fails before writing
-a replacement.
-
-The iRam userland in the ramdisk is linked against iOS 9+ libSystem symbols,
-so its `tar` and `ls -l` crash on the iOS 7 restore ramdisk. Nothing is
-therefore archived on the device: `find -ls` provides the listing, `scp`
-moves the files, and the tar is assembled and verified on the host.
-
-## Arm or clear the springboard device lock
+Back up and restore Lockdown/activation records with the ramdisk booted and
+`/mnt2` mounted:
 
 ```sh
-./qwqramdisk lock-wipe                          # iOS 7/8: arm the wipe path
-./qwqramdisk remove-disabled                    # iOS 7/8: clear the disabled state
+# Boot and dump in one run
+./qwqramdisk boot 8.1.2 --dump-activation
+
+# Dump after the ramdisk is already booted
+./qwqramdisk dump-activation
+
+# Restore a previously dumped tar
+./qwqramdisk restore-activation <timestamp>-activation-8.1.2-12B440.tar
 ```
 
-On iOS 7/8, both edit `/mnt2/mobile/Library/Preferences/com.apple.springboard.plist` on
-the host (pull, mutate with plistlib, push back with the original 0600
-mobile:mobile mode, keeping an on-device `.bak-<timestamp>` copy) and
-re-read the pushed file to verify before reporting success.
+Details:
 
-`lock-wipe` sets `SBDeviceLockFailedAttempts=721` and
-`SBDeviceWipeEnabled=true`; on the next normal boot springboard sees the
-failed-attempt counter far past the wipe threshold with wiping enabled.
-`remove-disabled` sets the counter to `-9999`, deletes every other
-`SBDevice*` key, and removes all `LockoutState*` files from
-`/mnt2/mobile/Library/SpringBoard`.
+- Earlier dumps package the device's activation files as a `Lockdown/` tree.
+  For iOS 9.3+, the tar uses Legacy-iOS-Kit's `private/var/` layout: the
+  system container's activation record and `data_ark.plist` go under
+  `root/Library/Lockdown`, and available mobile FairPlay and wireless
+  activation files are included. File modes and ownership are preserved.
+- iOS 7 records are read from `/mnt2/root/Library/Lockdown`; iOS 8 and
+  9.0–9.2 records are read from `/mnt2/mobile/Library/mad`. The location
+  suggested by the installed version is preferred, with the other as
+  fallback.
+- For iOS 9.3+, records come from the system container's
+  `Library/activation_records` and `data_ark.plist` from `Library/internal`.
+  Dumps also include available `IC-Info.sidv`, `IC-Info.sisv`, and
+  `com.apple.commcenter.plist` files, matching Legacy-iOS-Kit's activation
+  backup.
+- A dump or restore without any `*_record.plist` fails before writing a
+  replacement.
+- The default filename is
+  `<timestamp>-activation-<version>-<build>.tar`, under `output/<profile>/`
+  for `boot` and in the current directory for `dump-activation`. Existing
+  files are never overwritten.
+- `restore-activation` backs up the live destination on the device before
+  writing, and size-checks every restored file against the tar before
+  reporting success. On iOS 9.3 and newer it restores `activation_records` to
+  the system container and `data_ark.plist` to `Library/internal`; older
+  versions retain the Lockdown restore path.
+- `dump-activation` can continue when `/mnt2` is already mounted even if
+  `mount-mnt2` cannot finish its keybagd setup, because dumping is read-only.
+  `restore-activation` requires writable `/mnt2` and reports a clear error if
+  the mount is read-only.
 
-`remove-disabled` is not supported on iOS 9. To arm iOS 9+ Erase All Content
-and Settings instead, run `./qwqramdisk nvram-erase --confirm` from the booted
-ramdisk, then reboot normally. This writes and verifies
-`oblit-inprogress=5` in NVRAM; the erase happens on the following boot.
+The iRam userland's linked-against-iOS-9 `tar` and `ls -l` crash on the iOS 7
+restore ramdisk, so nothing is archived on the device: `find -ls` provides the
+listing, `scp` moves the files, and the tar is assembled and verified on the
+host.
+
+## SpringBoard lock and erase commands
+
+On iOS 7/8, `lock-wipe` and `remove-disabled` edit
+`/mnt2/mobile/Library/Preferences/com.apple.springboard.plist` on the host
+(pull, mutate with `plistlib`, push back with the original `0600`
+`mobile:mobile` mode, keeping an on-device `.bak-<timestamp>` copy) and re-read
+the pushed file to verify before reporting success.
+
+```sh
+./qwqramdisk lock-wipe        # iOS 7/8: arm the wipe path
+./qwqramdisk remove-disabled  # iOS 7/8: clear the disabled state
+```
+
+- `lock-wipe` sets `SBDeviceLockFailedAttempts=721` and
+  `SBDeviceWipeEnabled=true`; on the next normal boot SpringBoard sees the
+  failed-attempt counter past the wipe threshold with wiping enabled.
+- `remove-disabled` sets the counter to `-9999`, deletes every other
+  `SBDevice*` key, and removes all `LockoutState*` files from
+  `/mnt2/mobile/Library/SpringBoard`.
+- To arm Erase All Content and Settings on iOS 9+ instead, run
+  `./qwqramdisk nvram-erase --confirm` from the booted ramdisk and reboot
+  normally. It writes and verifies `oblit-inprogress=5` in NVRAM; the erase
+  happens on the following boot.
 
 ## Commands
 
 ```text
-doctor          Check the bundled host tools and ramdisk resources
-versions        List firmware profiles and support status
-fetch           Download only the required IPSW members
-create          Build patched IMG4 components and the SSH ramdisk
-boot            Exploit DFU, send the components, and start USB/SSH forwarding
-mount           Run the verified /mnt2 mount workflow over SSH
-dump-activation Package the activation Lockdown folder into a tar
-restore-activation Write a dumped tar back onto the device
-lock-wipe       iOS 7/8: arm the springboard wipe lock
-remove-disabled iOS 7/8: clear the disabled state
-nvram-erase     Arm iOS 9+ Erase All Content and Settings in NVRAM
-ssh             Open an interactive root shell
-patch-ibss      Pattern-patch a decrypted iBSS
-patch-ibec      Pattern-patch a decrypted iBEC
-patch-kernel    Pattern-patch a decrypted kernelcache
+doctor           Check the bundled host tools and ramdisk resources
+setup            Check or install Linux USB/SSH host dependencies
+versions         List firmware profiles and support status
+fetch            Download only the required IPSW members
+create           Build patched IMG4 components and the SSH ramdisk
+boot             Exploit DFU, send the components, and start USB/SSH forwarding
+mount            Run the verified /mnt2 mount workflow over SSH
+dump-activation  Package the activation Lockdown folder into a tar
+restore-activation  Write a dumped tar back onto the device
+lock-wipe        iOS 7/8: arm the springboard wipe lock
+remove-disabled  iOS 7/8: clear the disabled state
+nvram-erase      Arm iOS 9+ Erase All Content and Settings in NVRAM
+ssh              Open an interactive root shell
+patch-ibss       Pattern-patch a decrypted iBSS
+patch-ibec       Pattern-patch a decrypted iBEC
+patch-kernel     Pattern-patch a decrypted kernelcache
 ```
 
 By default, `create` and `boot` read PRODUCT and MODEL from `irecovery`; the
 user supplies the installed iOS version. `create --board` selects a built-in
-profile without a device. A known connected device uses its validated profile;
-other iOS 7/8 A7/A8/A8X devices can receive a pattern-supported runtime
-profile.
+profile without a device. A known connected device uses its validated
+profile; other iOS 7/8 A7/A8/A8X devices can receive a pattern-supported
+runtime profile.
 
 ## How the `/mnt2` fix works
 
@@ -278,8 +360,9 @@ even when `/chosen/uid-aes-key` is present.
 The kernel patcher works on raw arm64 Mach-O files or `complzss` payloads and
 preserves the appended monitor data when repacking.
 
-It locates the serial configuration from the `debug` and `serial` boot-argument XREFs
-instead of fixed offsets. The storage patches then split by OS generation:
+It locates the serial configuration from the `debug` and `serial` boot-argument
+XREFs instead of fixed offsets. The storage patches then split by OS
+generation:
 
 - iOS 8 permits the required 0x7D0 UID AES path and forces the existing
   `ART_NO_ART` arm in `AppleSEPARTStorage::handle_first_connected()`. Loading a
@@ -302,20 +385,19 @@ replacement, and starts the temporary copy through a launchd MachServices job.
 For iOS 7, `mount-mnt2` first attaches `/mnt1`, mounts `/mnt2` with HFS
 journaling enabled, then loads the matching SEP firmware. It reads the exact
 matching daemon from `/mnt1/usr/libexec/keybagd` and patches a copy into
-`/mnt2/tmp`, as on iOS 8.
-The iOS 7 patch also forces the data-volume `kb_load/kb_set` path even when the
-restore ramdisk has already installed a system handle. The daemon starts after
-the patch. Building iOS 7.1.2 no longer needs a separately supplied
+`/mnt2/tmp`, as on iOS 8. The iOS 7 patch also forces the data-volume
+`kb_load/kb_set` path even when the restore ramdisk has already installed a
+system handle. Building iOS 7.1.2 no longer needs a separately supplied
 `keybagd.11D257.raw`.
 
 For iOS 9, `mount-mnt2` loads matching SEP firmware and mounts Data with
 journaling. Its bundled arm64 patcher validates the matching
-`/mnt1/usr/libexec/keybagd` by source SHA-256, relocates Data paths, checks
-the output SHA-256, and changes the instructions needed to load the system
-keybag while avoiding fatal NVRAM/reboot and user-session paths. The iBEC boot
+`/mnt1/usr/libexec/keybagd` by source SHA-256, relocates Data paths, checks the
+output SHA-256, and changes the instructions needed to load the system keybag
+while avoiding fatal NVRAM/reboot and user-session paths. The iBEC boot
 arguments allow this modified system binary to start without runtime signing.
-The workflow reads
-the system keybag; it does not need the passcode or user files.
+The workflow reads the system keybag; it does not need the passcode or user
+files.
 
 ### Compatible SSH userland
 
@@ -323,9 +405,9 @@ The build uses the iRam userland, then applies version-specific fixes:
 
 - iOS 7 restores the matching Apple USB helper and `launchctl` from the source
   restore ramdisk and selects iRam's iOS-7-compatible Dropbear.
-- On iOS 7 and iOS 8, iRam's compatible `bash` is installed at `/bin/sh`.
-  The newer default shell requires ncurses compatibility 5.4, while these
-  restore ramdisks provide 5.0.
+- On iOS 7 and iOS 8, iRam's compatible `bash` is installed at `/bin/sh`. The
+  newer default shell requires ncurses compatibility 5.4, while these restore
+  ramdisks provide 5.0.
 - Root and mobile use `/bin/sh`; `/private/var/mobile` is created with uid/gid
   501 so Dropbear accepts and initializes the accounts correctly.
 - iOS 9 uses the matching restore ramdisk's `mkdir` and `rm`, avoiding newer
@@ -343,29 +425,34 @@ addresses, XREFs, original bytes, and replacements.
 
 ## Project status
 
-- Device-tested and passing on the iPhone 5s (iOS 7–8), iPhone 6 (iOS 8),
-  and iPad mini 2 (iOS 7)
+- Device-tested on the iPhone 5s (iOS 7–8), iPhone 6 (iOS 8), and iPad mini 2
+  (iOS 7)
+- This fork's Linux support is tested on the iPhone 6 Plus with iOS 8.1.2
+  (12B440): host setup, matching ramdisk build/boot, USB/SSH forwarding,
+  writable `/mnt2` mount, and activation commands
 - iOS 9.0–9.3.5 is experimental: 195 exact board/build combinations passed
   offline bootchain and full-image checks; most device startup and `/mnt2`
   mount combinations remain untested
-- macOS x86_64 and arm64 support the full workflow; **experimental Linux
-  x86_64 support** covers offline ramdisk creation only
-- iOS 7/8 A7/A8/A8X PRODUCT/MODEL combinations are available through
-  automatic firmware selection without a model allowlist
+- macOS x86_64 and arm64 support the full workflow; Linux x86_64 support
+  covers the full workflow using the standard libusb/usbmuxd stack
+- iOS 7/8 A7/A8/A8X PRODUCT/MODEL combinations are available through automatic
+  firmware selection without a model allowlist
 - `versions` prints support status for every selectable profile
 
 ## Credits
 
-- [exploit3dguy / iArchive](https://iarchive.app) — the original iOS 8
-  64-bit ramdisk method and the iRam archive/userland on which this project is
-  based.
+- [exploit3dguy / iArchive](https://iarchive.app) — the original iOS 8 64-bit
+  ramdisk method and the iRam archive/userland on which this project is based.
 - [Legacy-iOS-Kit](https://github.com/LukeZGD/Legacy-iOS-Kit) by LukeZGD —
   firmware selection, packaged device utilities, iRam integration, IMG4/HFS
   tooling, the established SSH ramdisk workflow, and the bundled host-tool
   builds. The original macOS set came from commit
-  `bd921d51d8d84232d668adfd54e3e1e2edff9a33`.
-  The Linux x86_64 `pzb`, `img4`, and `hfsplus` binaries came from commit
-  `0f05c64974d37c538b9a4e6eac8840333b3e66dd`.
+  `bd921d51d8d84232d668adfd54e3e1e2edff9a33`. The Linux x86_64 `pzb`, `img4`,
+  and `hfsplus` binaries came from commit
+  `0f05c64974d37c538b9a4e6eac8840333b3e66dd`. The Linux `irecovery` and
+  `iproxy` binaries come from the project's `libimobiledevice_linux-x86_64.zip`
+  release asset; `gaster` and `sshpass` come from the
+  `gaster-Linux-x86_64.zip` and `sshpass_linux-x86_64.zip` release assets.
 - [SSHRD_Script](https://github.com/verygenericname/SSHRD_Script) by Nathan /
   verygenericname — reference for modern checkm8 SSH ramdisk construction and
   boot sequencing.
@@ -379,22 +466,21 @@ addresses, XREFs, original bytes, and replacements.
 - [libfragmentzip](https://github.com/tihmstar/libfragmentzip) (`pzb`),
   [img4lib](https://github.com/xerub/img4lib) (`img4`),
   [daibutsuCFW/xpwn](https://github.com/LukeZGD/daibutsuCFW) (`hfsplus`),
-  [libirecovery](https://github.com/LukeeGD/libirecovery),
+  [libirecovery](https://github.com/LukeZGD/libirecovery),
   [ipwnder_lite](https://github.com/LukeZGD/ipwnder_lite/tree/old),
   [gaster](https://github.com/LukeZGD/gaster),
-  [libusbmuxd](https://github.com/LukeeGD/libusbmuxd) (`iproxy`),
+  [libusbmuxd](https://github.com/LukeZGD/libusbmuxd) (`iproxy`),
   [sshpass](https://sourceforge.net/projects/sshpass/), checkm8, and Dropbear.
 
-Bundled file hashes are recorded in `vendor/SHA256SUMS`; the Legacy-iOS-Kit
-GPL text is retained under `vendor/licenses`. Each upstream component keeps
-its own copyright and license.
-
-QwQramdisk's original code covers the cross-version pattern patchers, the
-iOS 7 UID/SecureRoot/ART corrections, keybagd system-handle replacement, the
-unified build/boot interface, and the verified `/mnt2` acceptance workflow.
+Bundled file hashes are recorded in `vendor/SHA256SUMS`; third-party license
+texts are retained under `vendor/licenses`. Each upstream component keeps its
+own copyright and license. QwQramdisk's original code covers the cross-version
+pattern patchers, the iOS 7 UID/SecureRoot/ART corrections, keybagd
+system-handle replacement, the unified build/boot interface, and the verified
+`/mnt2` acceptance workflow.
 
 ## License
 
-Original QwQramdisk source code is released under the [MIT License](LICENSE).
-Third-party tools, binaries, and firmware components remain subject to their
-respective licenses and terms.
+Original QwQramdisk source code is released under the
+[MIT License](LICENSE). Third-party tools, binaries, and firmware components
+remain subject to their respective licenses and terms.

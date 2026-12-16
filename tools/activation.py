@@ -86,12 +86,28 @@ def ssh_run(kit_root, port, remote):
                        + remote.strip().splitlines()[0])
 
 
+def _scp_legacy_protocol():
+    """OpenSSH 9 defaults scp to SFTP.  Keep the classic SCP protocol used by
+    the ramdisk userland, which is what the macOS flow was tested with."""
+    try:
+        version = subprocess.run(
+            ["ssh", "-V"], stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True).stdout
+    except OSError:
+        return False
+    match = re.search(r"OpenSSH_(\d+)\.(\d+)", version)
+    return bool(match) and (int(match.group(1)), int(match.group(2))) >= (9, 0)
+
+
 def _scp_args(kit_root, port):
-    return [str(kit_bin(kit_root, "sshpass")), "-p", "alpine",
+    args = [str(kit_bin(kit_root, "sshpass")), "-p", "alpine",
             "scp", "-P", str(port),
             "-o", "PreferredAuthentications=password",
             "-o", "PubkeyAuthentication=no",
             "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
+    if _scp_legacy_protocol():
+        args.append("-O")
+    return args
 
 
 def scp_pull(kit_root, port, remote, dest_dir, recursive=True):
@@ -253,7 +269,15 @@ def _add_file(tf, name, data, mode, uid, gid, mtime):
     tf.addfile(info, io.BytesIO(data))
 
 
-def _preflight(kit_root, port, action):
+def _mnt2_mounted(kit_root, port):
+    try:
+        listing = ssh_run(kit_root, port, "/sbin/mount")
+    except RuntimeError:
+        return False
+    return any(" on /mnt2 " in line for line in listing.splitlines())
+
+
+def _preflight(kit_root, port, action, writable=True):
     try:
         ssh_run(kit_root, port, "echo ready")
     except RuntimeError as exc:
@@ -262,12 +286,22 @@ def _preflight(kit_root, port, action):
             "ramdisk first (or check iproxy and the USB cable)") from exc
     for attempt in (1, 2):
         if ssh_command(kit_root, port, "/usr/local/bin/mount-mnt2") == 0:
-            break
+            return
         if attempt == 1:
             time.sleep(3)  # dropbear auth throttle, same as ssh_run
             continue
+        if not writable and _mnt2_mounted(kit_root, port):
+            # Dumping only reads /mnt2.  mount-mnt2 can fail at its
+            # keybagd setup step (for example when the ramdisk build
+            # differs from the installed iOS) while both volumes are
+            # already mounted and readable.
+            print("[activation] /mnt2 is mounted but mount-mnt2 could not "
+                  "finish; continuing with the read-only dump")
+            return
         raise RuntimeError("mount-mnt2 failed on the device; /mnt2 must be "
-                           f"mounted before {action} activation records")
+                           f"mounted and writable before {action} activation "
+                           "records (rebuild the ramdisk for the installed "
+                           "iOS version if the mount is read-only)")
 
 
 def _pick_legacy_source(kit_root, port, version):
@@ -338,7 +372,7 @@ def dump_activation(kit_root, port, out=None, output_dir=None):
 
     Returns (path, info); info carries the human-readable dump summary.
     """
-    _preflight(kit_root, port, "dumping")
+    _preflight(kit_root, port, "dumping", writable=False)
     version, build = device_version(kit_root, port)
     sources = _dump_sources(kit_root, port, version)
     staging = Path(tempfile.mkdtemp(prefix="qwq-activation-"))

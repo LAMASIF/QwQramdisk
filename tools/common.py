@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+import ctypes.util
 import hashlib
 import json
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,8 +28,7 @@ def host_platform(system=None, machine=None):
     except KeyError as exc:
         raise RuntimeError(
             f"unsupported host platform: {system}/{machine}; supported hosts "
-            "are macOS on x86_64 or arm64, and Linux on x86_64 "
-            "(offline builds only)") from exc
+            "are macOS on x86_64 or arm64, and Linux on x86_64") from exc
 
 
 def sha256(data):
@@ -80,7 +81,12 @@ def run(args, cwd=None, capture=False):
 
 
 def kit_bin(tools_root, name):
-    """Resolve a bundled host tool (the old function name is API-compatible)."""
+    """Resolve a bundled host tool, preferring the bundled runtime.
+
+    Linux also accepts a system-installed copy from PATH.  The bundled set is
+    complete, but a distribution package (for example ``irecovery``) is a
+    useful fallback for a trimmed checkout or an unusual USB stack.
+    """
     root = Path(tools_root).expanduser().resolve()
     platform_name, arch = host_platform()
     candidates = [root / "bin" / platform_name / arch / name]
@@ -89,9 +95,43 @@ def kit_bin(tools_root, name):
     for path in candidates:
         if path.is_file() and os.access(path, os.X_OK):
             return path
+    if platform_name == "linux":
+        found = shutil.which(name)
+        if found:
+            return Path(found)
     raise FileNotFoundError(
         f"cannot find executable bundled tool {name} for "
         f"{platform_name}/{arch} under {root}/bin")
+
+
+def has_library(name, soname=None):
+    """Check a runtime library, optionally requiring a specific SONAME.
+
+    ``soname`` matters on Linux: the bundled image tools need OpenSSL 3
+    (``libcrypto.so.3``) and readline 8, not merely any libcrypto/readline.
+    """
+    found = ctypes.util.find_library(name)
+    if not found:
+        return False
+    return soname is None or Path(found).name.startswith(soname)
+
+
+USBMUXD_SOCKETS = ("/var/run/usbmuxd", "/run/usbmuxd")
+
+
+def usbmuxd_socket():
+    """Return the usbmuxd control socket used by iproxy, if it exists."""
+    for name in USBMUXD_SOCKETS:
+        path = Path(name)
+        if path.exists():
+            return path
+    return None
+
+
+def usbmuxd_installed():
+    """Check for usbmuxd without depending on sbin being in PATH."""
+    return (shutil.which("usbmuxd") is not None
+            or Path("/usr/sbin/usbmuxd").is_file())
 
 
 def select_identity(build_manifest, device, board):

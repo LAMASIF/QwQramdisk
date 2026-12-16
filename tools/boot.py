@@ -6,7 +6,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from .common import host_platform, kit_bin, progress, run, sha256
+from .common import (host_platform, kit_bin, progress, run, sha256,
+                     usbmuxd_installed, usbmuxd_socket)
 from .profiles import get_profile
 
 
@@ -62,8 +63,9 @@ def _pwn_command(kit_root, output, profile):
         (output / "image3").mkdir(exist_ok=True)
         command = [str(kit_bin(kit_root, "ipwnder")), "-pv"]
     elif exploit == "ipwnder":
-        # ipwnder_lite is selected only on Apple Silicon. Intel macOS uses
-        # the bundled gaster build.
+        # ipwnder_lite is used only on Apple Silicon.  Intel macOS and Linux
+        # use the bundled gaster build, which supports the same A7 checkm8
+        # payloads.
         exploit = "gaster"
         command = [str(kit_bin(kit_root, "gaster")), "pwn"]
     elif exploit == "gaster":
@@ -169,9 +171,15 @@ def _port_open(port):
 
 
 def _iproxy_processes():
-    listing = subprocess.run(
-        ["ps", "-axo", "pid=,command="], text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    platform_name, _ = host_platform()
+    listing_command = (["ps", "-eo", "pid=,args="] if platform_name == "linux"
+                       else ["ps", "-axo", "pid=,command="])
+    try:
+        listing = subprocess.run(
+            listing_command, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return []
     found = []
     for line in listing.splitlines():
         fields = line.strip().split(None, 1)
@@ -197,6 +205,34 @@ def _iproxy_processes():
     return found
 
 
+def _wait_usbmuxd(timeout=60):
+    """Wait for usbmuxd to see the device after the ramdisk starts booting.
+
+    Linux starts usbmuxd from udev when the device appears in normal mode,
+    unlike macOS where the daemon is always running.  If the package is not
+    installed there is nothing to wait for.
+    """
+    socket_path = usbmuxd_socket()
+    if socket_path is not None:
+        return socket_path
+    if not usbmuxd_installed():
+        return None
+    started = time.time()
+    deadline = started + timeout
+    announced = False
+    while True:
+        socket_path = usbmuxd_socket()
+        if socket_path is not None:
+            return socket_path
+        if not announced and time.time() - started >= 3:
+            print("[usb] waiting for usbmuxd to see the booted device",
+                  file=sys.stderr, flush=True)
+            announced = True
+        if time.time() >= deadline:
+            return None
+        time.sleep(0.5)
+
+
 def _stop_process(pid):
     try:
         os.kill(pid, 15)
@@ -216,6 +252,17 @@ def _stop_process(pid):
 
 def start_iproxy(kit_root, output, port, remote_port=22):
     output = Path(output)
+    platform_name, _ = host_platform()
+    if platform_name == "linux":
+        if _wait_usbmuxd() is None:
+            if not usbmuxd_installed():
+                detail = ("the usbmuxd package is not installed; install it "
+                          "with `sudo apt-get install usbmuxd`")
+            else:
+                detail = ("usbmuxd did not create /var/run/usbmuxd; check "
+                          "that the daemon can start and that the udev rules "
+                          "are installed (`./qwqramdisk setup`)")
+            raise RuntimeError("cannot start iproxy: " + detail)
     pid_path = output / "iproxy.pid"
     processes = _iproxy_processes()
     for pid, _, mappings in processes:

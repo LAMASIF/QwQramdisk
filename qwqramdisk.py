@@ -11,10 +11,12 @@ sys.path.insert(0, str(ROOT))
 from tools.activation import dump_activation, restore_activation
 from tools.boot import boot, ssh_command
 from tools.build import build
-from tools.common import host_platform, kit_bin, progress
+from tools.common import (has_library, host_platform, kit_bin, progress,
+                          usbmuxd_installed, usbmuxd_socket)
 from tools.device import query_device, select_profile
 from tools.erase import arm_nvram_erase
 from tools.fetch import fetch_components
+from tools.hostsetup import setup_host, usbmuxd_preflight_configured
 from tools.patch_ibec import patch as patch_ibec
 from tools.patch_ibss import patch as patch_ibss
 from tools.patch_kernel import patch as patch_kernel
@@ -78,6 +80,9 @@ def parser():
         description="Build and boot an arm64 iOS 7/8/9 SSH ramdisk")
     sub = ap.add_subparsers(dest="command", required=True)
     p = sub.add_parser("doctor", help="check bundled host tools and ramdisk resources"); add_kit(p)
+    p = sub.add_parser("setup", help="check or install Linux USB/SSH host dependencies")
+    p.add_argument("--install", action="store_true",
+                   help="install missing packages and the Apple USB udev rule (Linux)")
     sub.add_parser("versions", aliases=["profiles"], help="list supported iOS versions")
     p = sub.add_parser("fetch", help="fetch boot components for a device or board"); add_version(p); add_board(p)
     p.add_argument("--cache")
@@ -143,19 +148,50 @@ def _print_activation(path, info):
     print(f"Saved: {path}")
 
 
+def _system_commands(names):
+    for name in names:
+        path = shutil.which(name)
+        if not path:
+            raise FileNotFoundError(
+                f"required system command not found in PATH: {name}")
+        print(f"{name}: {path}")
+
+
+def _doctor_linux():
+    """Check the Linux runtime libraries and USB/SSH helpers."""
+    for library, soname, package in (
+            ("curl", "libcurl.so.4", "libcurl4"),
+            ("ssl", "libssl.so.3", "libssl3"),
+            ("crypto", "libcrypto.so.3", "libssl3"),
+            ("z", "libz.so.1", "zlib1g"),
+            ("stdc++", "libstdc++.so.6", "libstdc++6"),
+            ("gcc_s", "libgcc_s.so.1", "libgcc-s1"),
+            ("usb-1.0", "libusb-1.0.so.0", "libusb-1.0-0"),
+            ("readline", "libreadline.so.8", "libreadline8")):
+        if not has_library(library, soname):
+            raise FileNotFoundError(
+                f"missing Linux runtime library {package}; install it with: "
+                f"sudo apt-get install {package}")
+    _system_commands(("ssh", "scp", "sftp", "ps"))
+    socket_path = usbmuxd_socket()
+    if socket_path is not None:
+        print(f"usbmuxd: {socket_path}")
+    elif usbmuxd_installed():
+        print("usbmuxd: installed (the daemon starts when a device connects)")
+    else:
+        print("usbmuxd: missing (required for boot/mount/ssh; "
+              "install with: sudo apt-get install usbmuxd)")
+    if usbmuxd_installed() and not usbmuxd_preflight_configured():
+        print("usbmuxd: warning: no --no-preflight; SSH ramdisk devices will "
+              "not be visible to iproxy (run ./qwqramdisk setup --install)")
+
+
 def main():
     a = parser().parse_args()
     platform_name, arch = host_platform()
-    if platform_name == "linux":
-        if a.command not in ("doctor", "versions", "profiles", "fetch", "create",
-                              "patch-ibss", "patch-ibec", "patch-kernel"):
-            raise ValueError("Linux currently supports offline ramdisk creation only; "
-                             "device commands still require macOS")
-        if a.command == "create" and not a.offline:
-            raise ValueError("Linux create requires --offline and --board or --profile")
-        if a.command == "fetch" and not (a.board or a.profile):
-            raise ValueError("Linux fetch requires --board or --profile")
-    if a.command in ("versions", "profiles"):
+    if a.command == "setup":
+        setup_host(install=a.install)
+    elif a.command in ("versions", "profiles"):
         print("AUTO      any     iOS 7/8 A7/A8/A8X pattern-supported auto-detection")
         def version_key(item):
             name, p = item
@@ -167,19 +203,16 @@ def main():
     elif a.command == "doctor":
         progress("checking host tools and ramdisk resources")
         print(f"host: {platform_name}/{arch}")
-        tools = ["pzb", "img4", "hfsplus"]
+        tools = ["pzb", "img4", "hfsplus",
+                 "irecovery", "gaster", "iproxy", "sshpass"]
         if platform_name == "macos":
-            tools += ["irecovery", "gaster", "iproxy", "sshpass", "ipwnder"]
-        else:
-            print("scope: offline creation; DFU/boot/SSH commands are not supported")
+            tools.append("ipwnder")
         for name in tools:
             print(f"{name}: {kit_bin(a.kit, name)}")
-        for name in (("ssh", "scp", "ps") if platform_name == "macos" else ()):
-            path = shutil.which(name)
-            if not path:
-                raise FileNotFoundError(
-                    f"required system command not found in PATH: {name}")
-            print(f"{name}: {path}")
+        if platform_name == "linux":
+            _doctor_linux()
+        else:
+            _system_commands(("ssh", "scp", "ps"))
         for name in ("IM4M7", "IM4M8", "IM4M9", "sbplist.tar"):
             path = Path(a.kit) / "resources/sshrd" / name
             if not path.is_file():
@@ -219,7 +252,14 @@ def main():
             raise ValueError("--usb-delay and --retries must be positive")
         if not boot(a.kit, output, a.port, usb_delay=a.usb_delay,
                     retries=a.retries):
-            raise SystemExit("ramdisk booted but SSH did not become ready; inspect serial and iproxy.log")
+            if (platform_name == "linux"
+                    and not usbmuxd_preflight_configured()):
+                print("[usb] usbmuxd is not configured with --no-preflight; "
+                      "it will hide the booted ramdisk from iproxy.\n"
+                      "      Run ./qwqramdisk setup --install (needs sudo), "
+                      "then retry boot.", file=sys.stderr)
+            raise SystemExit("ramdisk booted but SSH did not become ready; "
+                             "inspect serial and iproxy.log")
         print(f"SSH ready: ./qwqramdisk ssh --port {a.port}")
         print(f"Mount /mnt2: ./qwqramdisk mount --port {a.port}")
         print(f"Dump activation records: ./qwqramdisk dump-activation --port {a.port}")
